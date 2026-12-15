@@ -1,92 +1,90 @@
-# 虚拟屏控 · VirtuScreen
+# VirtuScreen
 
-把两块实体屏一键切成一块 **1920×1080 的虚拟屏**（实体屏暂时关闭），再按一次原样恢复——单 exe、纯 C# WinForms，零额外运行时；**虚拟显示驱动（VDD）已内嵌，首次使用一键安装**。
-
-A tiny Windows tool that switches your physical monitors to a single 1920×1080 virtual display (using the MTT Virtual Display Driver) and restores the exact original layout afterwards. Single exe, tray resident, global hotkeys, bilingual UI.
+Switch your physical monitors to a single **1920×1080 virtual display** with one click (physical outputs are turned off), and press again to restore everything exactly as it was — single exe, pure C# WinForms, no extra runtime; the **virtual display driver (VDD) is embedded and installs with one click on first use**.
 
 ![screenshot](docs/screenshot.png)
 
-## 功能
+## Features
 
-- **一键切换虚拟屏**：`Shift + [ + ] + 、`（可自定义）或控制面板「打开虚拟屏」→ 保存当前实体屏布局 → 只保留 1920×1080 虚拟屏（实体屏输出关闭）→ 再按同一快捷键原样恢复实体屏（分辨率、位置、主屏都不变）
-- **直接关闭虚拟屏**：`Shift + [ + ] + Enter`（可自定义），只关不开
-- **控制面板**：当前状态、活动屏幕列表、电源息屏/睡眠时间、操作按钮（打开 / 关闭虚拟屏、拉回窗口、保持亮屏）、全局快捷键设置；深 / 浅色主题、中 / 英双语
-- **拉回窗口**：把落在虚拟屏区域或跑出实体屏的窗口移回主屏（切换后自动执行一次，也可手动）
-- **保持亮屏**：阻止息屏 / 睡眠（`SetThreadExecutionState`，不影响电源计划）；托盘程序维持
-- **托盘常驻**：托盘图标显示状态，右键菜单可操作；**双击 exe 直接打开控制面板**（后台常驻时）
-- **自动恢复保证**：进入虚拟屏前保存完整拓扑与主屏身份，关闭 / 拔电 / 注销 / 程序退出都会恢复实体屏；重启后如果 VDD 还亮着会自动摘掉
-- 单 exe 自包含：图标、托盘图标、VDD 驱动安装包全部内嵌在 exe 里，首次运行释放到 `%LOCALAPPDATA%\VirtualScreenToggle\`
+- **One-click toggle**: `Shift + [ + ] + 、` (customizable) or the console's "Open virtual display" → saves the current physical monitor layout → keeps only the 1920×1080 virtual display (physical outputs off) → press the same hotkey again to restore the physical monitors exactly (resolution, positions and primary display unchanged)
+- **Close only**: `Shift + [ + ] + Enter` (customizable) — closes the virtual display without opening it
+- **Control panel**: current state, active screen list, display-off / sleep timeouts, action buttons (open / close virtual display, bring windows back, keep awake), global hotkey settings; dark / light theme, English / Chinese UI
+- **Bring windows back**: moves windows that landed in the virtual-display area or went off the physical screens back to the primary display (runs once automatically after switching, and can be triggered manually)
+- **Keep awake**: prevents display-off / sleep (`SetThreadExecutionState`, without touching power plans); maintained by the tray process
+- **Tray resident**: the tray icon shows the state and its right-click menu offers actions; **double-click the exe to open the console directly** (when the background process is running)
+- **Automatic restore guarantee**: saves the full topology and primary-display identity before entering the virtual display; closing / unplugging / logging off / exiting the app all restore the physical monitors; on reboot, if the VDD is still active it is detached automatically
+- Single self-contained exe: app icon, tray icon and the VDD driver package are all embedded in the exe, extracted to `%LOCALAPPDATA%\VirtualScreenToggle\` on first run
 
-## 运行要求
+## Requirements
 
-- Windows 10 / 11（x64）
-- .NET Framework 4.x（系统自带，无需安装）
-- 虚拟显示驱动（VDD）：**已内嵌在 exe 中**，首次点「打开虚拟屏」会提示一键安装（需要管理员权限 UAC，几秒钟）
+- Windows 10 / 11 (x64)
+- .NET Framework 4.x (built into Windows, nothing to install)
+- Virtual display driver (VDD): **embedded in the exe** — the first time you click "Open virtual display" you are prompted to install it with one click (requires admin UAC, takes a few seconds)
 
-## 使用
+## Usage
 
-1. 下载仓库根目录的 `VirtualScreenToggle.exe` 双击运行
-   - 如果后台托盘程序没在运行，它会常驻托盘（开机自启用：把快捷方式放进「启动」文件夹 `shell:startup`）
-   - 如果后台已经在运行，再双击会直接打开控制面板
-2. **首次使用**：点「打开虚拟屏」→ 弹窗提示未检测到虚拟显示驱动 → 选「是」→ UAC 确认 → 自动安装内置驱动（MTT VDD）→ 安装成功后自动打开虚拟屏
-3. 之后：
-   - 快捷键 `Shift + [ + ] + 、` 切换开 / 关，`Shift + [ + ] + Enter` 直接关闭（都可在面板里改）
-   - 或托盘图标右键 / 双击
-4. 想卸载驱动：设备管理器 → 显示适配器 → Virtual Display Driver → 卸载设备；或在管理员命令行 `pnputil /enum-drivers` 找到 `mttvdd.inf` 后 `pnputil /delete-driver oemXX.inf /uninstall /force`
+1. Download `VirtualScreenToggle.exe` from the repo root and double-click it
+   - If the tray process isn't running, it starts and stays in the tray (to start with Windows, put a shortcut in your Startup folder `shell:startup`)
+   - If the tray process is already running, double-clicking opens the console directly
+2. **First use**: click "Open virtual display" → a dialog says no virtual display driver was found → click Yes → confirm UAC → the embedded driver (MTT VDD) installs automatically → the virtual display opens automatically
+3. Afterwards:
+   - Hotkey `Shift + [ + ] + 、` toggles on/off, `Shift + [ + ] + Enter` closes directly (both configurable in the panel)
+   - Or right-click / double-click the tray icon
+4. To uninstall the driver: Device Manager → Display adapters → Virtual Display Driver → Uninstall device; or in an admin terminal run `pnputil /enum-drivers`, find `mttvdd.inf`, then `pnputil /delete-driver oemXX.inf /uninstall /force`
 
-## 一键安装 VDD 做了什么
+## What the one-click VDD install does
 
-只在检测不到 VDD 时、且你点了「打开虚拟屏」并确认后才会执行（弹 UAC 提权）：
+Only runs when no VDD is detected, after you clicked "Open virtual display" and confirmed (triggers UAC elevation):
 
-1. 把内嵌的驱动文件释放到 `%LOCALAPPDATA%\VirtualScreenToggle\vdd\`
-2. 从 `mttvdd.cat` 取出 SignPath 签名证书，导入 `LocalMachine\TrustedPublisher`
-3. 若 `C:\VirtualDisplayDriver\vdd_settings.xml` 不存在，则写入默认设置文件（已存在则不覆盖）
-4. 运行 `nefconw.exe install MttVDD.inf Root\MttVDD` 创建虚拟显示设备
+1. Extracts the embedded driver files to `%LOCALAPPDATA%\VirtualScreenToggle\vdd\`
+2. Extracts the SignPath signing certificate from `mttvdd.cat` and imports it into `LocalMachine\TrustedPublisher`
+3. Writes the default settings file to `C:\VirtualDisplayDriver\vdd_settings.xml` if it does not exist (never overwrites an existing one)
+4. Runs `nefconw.exe install MttVDD.inf Root\MttVDD` to create the virtual display device
 
-驱动文件来自 MTT 的 [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) v24.12.24 x64 官方签名发布包（MIT），`nefconw.exe` 来自 [nefarius/nefcon](https://github.com/nefarius/nefcon) v1.14.0（MIT），两者的许可证文本都在 `assets/vdd/` 里。因为涉及驱动安装，Windows Defender / 杀软可能弹提示，源码全部公开可自行审计。
+The driver files come from MTT's [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) v24.12.24 x64 officially signed release (MIT); `nefconw.exe` comes from [nefarius/nefcon](https://github.com/nefarius/nefcon) v1.14.0 (MIT). Both license texts are in `assets/vdd/`. Because it installs a driver, Windows Defender or other AV may prompt — all source is public for you to audit.
 
-> 如果你已经装过 VDD，程序会自动检测到，不会重复安装。
+> If you already have a VDD installed, the app detects it automatically and does not reinstall it.
 
-## 工作原理
+## How it works
 
-- **切换显示**：用 Windows 的 CCD API（`QueryDisplayConfig` / `SetDisplayConfig`）把当前拓扑另存，只激活虚拟屏（识别设备名 `MttVDD` / `MTT1337` / `Virtual Display Driver`），并设成 1920×1080@60；关闭时恢复保存的实体屏拓扑并还原主屏设置
-- **快捷键**：低级键盘钩子（独立线程 + 每 10 秒自愈重装），默认组合为 `Shift + [ + ] + 、` 和 `Shift + [ + ] + Enter`
-- **主程序 = 托盘常驻**；控制面板是独立窗口，通过命名事件（`Local\VirtualScreenToggle.*`）指挥托盘程序干活
-- **安全**：除了首次安装驱动，其余操作都不需要管理员权限，不修改电源计划；非虚拟屏模式下不会动显示设置
+- **Switching displays**: uses the Windows CCD API (`QueryDisplayConfig` / `SetDisplayConfig`) to save the current topology, activate only the virtual display (matched by device name `MttVDD` / `MTT1337` / `Virtual Display Driver`) and set it to 1920×1080@60; on close it restores the saved physical topology and primary-display setting
+- **Hotkeys**: low-level keyboard hook (dedicated thread + self-healing reinstall every 10 seconds); default combos are `Shift + [ + ] + 、` and `Shift + [ + ] + Enter`
+- **Main program = tray resident**; the control panel is a separate window that commands the tray process through named events (`Local\VirtualScreenToggle.*`)
+- **Security**: apart from the first driver install, no admin rights are needed; power plans are not modified; display settings are untouched outside virtual-display mode
 
-## 已知限制
+## Known limitations
 
-- 虚拟屏固定 1920×1080@60
-- 只支持 64 位 Windows 10/11
-- 需要一块能正常工作的显卡和至少一块实体显示器（切换前会保存布局）
-- 32 位程序、Hyper-V 虚拟化等特殊显示环境未测试
+- Virtual display is fixed at 1920×1080@60
+- 64-bit Windows 10 / 11 only
+- Requires a working GPU and at least one physical monitor (the layout is saved before switching)
+- Untested: 32-bit apps, Hyper-V virtualized or other special display environments
 
-## 从源码构建
+## Build from source
 
-系统自带的 `csc.exe` 即可编译（需 Windows 上已有 .NET Framework 4.x）：
+The built-in `csc.exe` is enough (requires .NET Framework 4.x on Windows):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-`build.ps1` 会把 `assets\`（icons、screenoff.ico、vdd\ 驱动与 nefconw）打成 `assets.zip` 并作为资源嵌入，输出 `dist\VirtualScreenToggle.exe`。
+`build.ps1` zips `assets\` (icons, screenoff.ico, vdd\ driver + nefconw) into `assets.zip`, embeds it as a resource, and outputs `dist\VirtualScreenToggle.exe`.
 
-## 文件结构
+## Project layout
 
 ```
 virtuscreen/
-├─ src/VirtualScreenToggle.cs   # 全部代码（显示切换 / 托盘 / 控制面板 / 快捷键 / VDD 检测与安装）
+├─ src/VirtualScreenToggle.cs   # all code (display switching / tray / console / hotkeys / VDD detection & install)
 ├─ assets/
-│  ├─ icons/                    # 界面图标（265 个 PNG，内嵌进 exe）
-│  ├─ screenoff.ico             # 程序 / 托盘图标
-│  └─ vdd/                      # MTT VDD 驱动文件 + nefconw.exe + 许可证
+│  ├─ icons/                    # UI icons (265 PNGs, embedded in the exe)
+│  ├─ screenoff.ico             # app / tray icon
+│  └─ vdd/                      # MTT VDD driver files + nefconw.exe + licenses
 ├─ build.ps1
 ├─ docs/screenshot.png
 └─ LICENSE (MIT)
 ```
 
-## 致谢 / 许可证
+## Credits / License
 
-- 本项目代码：[MIT](LICENSE)
-- [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver)（MTT VDD）— MIT，见 `assets/vdd/LICENSE-VDD.txt`
-- [nefcon](https://github.com/nefarius/nefcon) — MIT，见 `assets/vdd/LICENSE-nefcon.txt`
+- This project's code: [MIT](LICENSE)
+- [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (MTT VDD) — MIT, see `assets/vdd/LICENSE-VDD.txt`
+- [nefcon](https://github.com/nefarius/nefcon) — MIT, see `assets/vdd/LICENSE-nefcon.txt`
