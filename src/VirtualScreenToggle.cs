@@ -2757,6 +2757,7 @@ sealed class ControlForm : Form
 
     bool isDark;
     bool isEn;
+    string themePref = "auto";
 
     Color PageBg, CardBg, SubtleBg, Ink, Muted, Faint, Line, LineStrong, HoverBg, Accent, AccentDark, AccentSoft;
 
@@ -2796,7 +2797,8 @@ sealed class ControlForm : Form
             }
         }
         catch { }
-        isDark = (theme == "dark") ? true : (theme == "light" ? false : DetectSystemDark());
+        themePref = (theme == "dark" || theme == "light" || theme == "auto") ? theme : "auto";
+        isDark = (themePref == "dark") ? true : (themePref == "light" ? false : DetectSystemDark());
         isEn = (lang == "en");
     }
 
@@ -2805,7 +2807,7 @@ sealed class ControlForm : Form
         try
         {
             string p = Path.Combine(Paths.Dir, "ui_prefs.txt");
-            File.WriteAllText(p, "theme=" + (isDark ? "dark" : "light") + "\r\nlang=" + (isEn ? "en" : "zh") + "\r\n");
+            File.WriteAllText(p, "theme=" + themePref + "\r\nlang=" + (isEn ? "en" : "zh") + "\r\n");
         }
         catch { }
     }
@@ -2928,7 +2930,14 @@ sealed class ControlForm : Form
         btnTheme.Font = new Font("Microsoft YaHei UI", 8F);
         btnTheme.SetBounds(S(366), S(16), S(74), S(26));
         btnTheme.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        btnTheme.Click += delegate { isDark = !isDark; SetPalette(); SavePrefs(); ApplyThemeAndLang(); };
+        btnTheme.Click += delegate {
+            string[] order = { "auto", "light", "dark" };
+            int idx = Array.IndexOf(order, themePref);
+            if (idx < 0) idx = 0;
+            themePref = order[(idx + 1) % order.Length];
+            isDark = (themePref == "dark") ? true : (themePref == "light" ? false : DetectSystemDark());
+            SetPalette(); SavePrefs(); ApplyThemeAndLang();
+        };
         header.Controls.Add(btnTheme);
 
         btnLang = new UiButton();
@@ -3054,7 +3063,9 @@ sealed class ControlForm : Form
         lblSub.Text = T("实体屏原样恢复 · 托盘常驻", "Restore physical · Tray resident");
         lblSub.ForeColor = Muted;
 
-        btnTheme.Text = isDark ? T("☀ 浅色", "☀ Light") : T("🌙 深色", "🌙 Dark");
+        if (themePref == "dark") btnTheme.Text = T("🌙 深色", "🌙 Dark");
+        else if (themePref == "light") btnTheme.Text = T("☀ 浅色", "☀ Light");
+        else btnTheme.Text = T("🌓 自动", "🌓 Auto");
         btnLang.Text = isEn ? "中文" : "EN";
 
         foreach (UiCard c in new[] { c1, c2 })

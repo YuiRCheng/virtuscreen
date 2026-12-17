@@ -10,7 +10,7 @@ Switch your physical monitors to a single **1920×1080 virtual display** with on
 
 - **One-click toggle**: `Shift + [ + ] + 、` (customizable) or the console's "Open virtual display" → saves the current physical monitor layout → keeps only the 1920×1080 virtual display (physical outputs off) → press the same hotkey again to restore the physical monitors exactly (resolution, positions and primary display unchanged)
 - **Close only**: `Shift + [ + ] + Enter` (customizable) — closes the virtual display without opening it
-- **Control panel**: current state, active screen list, display-off / sleep timeouts, action buttons (open / close virtual display, bring windows back, keep awake), global hotkey settings; dark / light theme, English / Chinese UI
+- **Control panel**: current state, active screen list, display-off / sleep timeouts, action buttons (open / close virtual display, bring windows back, keep awake), global hotkey settings; theme: follow system / light / dark, English / Chinese UI
 - **Bring windows back**: moves windows that landed in the virtual-display area or went off the physical screens back to the primary display (runs once automatically after switching, and can be triggered manually)
 - **Keep awake**: prevents display-off / sleep (`SetThreadExecutionState`, without touching power plans); maintained by the tray process
 - **Tray resident**: the tray icon shows the state and its right-click menu offers actions; **double-click the exe to open the console directly** (when the background process is running)
@@ -105,7 +105,7 @@ virtuscreen/
 
 - **一键切换**：`Shift + [ + ] + 、`（可自定义）或控制台的「打开虚拟显示器」→ 保存当前物理显示器布局 → 只保留 1920×1080 虚拟显示器（物理输出关闭）→ 再按同一热键恢复物理显示器（分辨率、位置与主显示器均不变）
 - **仅关闭**：`Shift + [ + ] + Enter`（可自定义）——只关闭虚拟显示器而不打开
-- **控制面板**：当前状态、活动显示器列表、息屏/睡眠超时、操作按钮（开/关虚拟显示器、召回窗口、保持唤醒）、全局热键设置；深浅色主题、中英文界面
+- **控制面板**：当前状态、活动显示器列表、息屏/睡眠超时、操作按钮（开/关虚拟显示器、召回窗口、保持唤醒）、全局热键设置；主题：跟随系统 / 浅色 / 深色、中英文界面
 - **召回窗口（Bring windows back）**：把跑到虚拟显示器区域或超出物理屏幕的窗口移回主显示器（切换后自动执行一次，也可手动触发）
 - **保持唤醒**：阻止息屏/睡眠（`SetThreadExecutionState`，不改电源计划）；由托盘进程维持
 - **托盘常驻**：托盘图标显示状态，右键菜单可操作；**双击 exe 直接打开控制台**（后台进程在运行时）
