@@ -526,6 +526,23 @@ static class NativeDisplay
                f.IndexOf("VDD", StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
+    static string PathKey(PATH_INFO p)
+    {
+        return p.targetInfo.adapterId.LowPart.ToString("X") + ":" +
+               p.targetInfo.adapterId.HighPart + ":" + p.targetInfo.id;
+    }
+
+    // QDC_DATABASE_CURRENT can keep reporting a stale VDD path with flags=1
+    // after the monitor layout changed; only paths that QDC_ALL_PATHS still
+    // knows about are real and safe to hand back to SetDisplayConfig.
+    static bool ExistsInAll(PATH_INFO p, PATH_INFO[] all)
+    {
+        string k = PathKey(p);
+        for (int i = 0; i < all.Length; i++)
+            if (PathKey(all[i]) == k) return true;
+        return false;
+    }
+
     public static bool LoadTopology(string file, out PATH_INFO[] paths, out MODE_INFO[] modes)
     {
         paths = null;
@@ -606,12 +623,16 @@ static class NativeDisplay
         uint topo;
         MODE_INFO[] modes;
         PATH_INFO[] paths = Query(out modes, out topo);
+        uint allTopo;
+        MODE_INFO[] allModes;
+        PATH_INFO[] all = QueryAll(out allModes, out allTopo);
         System.Collections.Generic.List<PATH_INFO> keep =
             new System.Collections.Generic.List<PATH_INFO>();
         for (int i = 0; i < paths.Length; i++)
         {
             if ((paths[i].flags & 0x1) == 0) continue;
             if (IsVirtual(paths[i])) continue;
+            if (!ExistsInAll(paths[i], all)) continue;
             keep.Add(paths[i]);
         }
         if (keep.Count == 0) return 87;
@@ -996,7 +1017,7 @@ static class NativeDisplay
         sm.adapterId = cand.sourceInfo.adapterId;
         sm.sourceMode.width = (uint)w;
         sm.sourceMode.height = (uint)h;
-        sm.sourceMode.pixelFormat = 3; // DISPLAYCONFIG_PIXELFORMAT_32BPP
+        sm.sourceMode.pixelFormat = 4; // DISPLAYCONFIG_PIXELFORMAT_32BPP // DISPLAYCONFIG_PIXELFORMAT_32BPP
         sm.sourceMode.x = 0;
         sm.sourceMode.y = 0;
 
@@ -1047,6 +1068,148 @@ static class NativeDisplay
         return e == 0;
     }
 
+    // 「打开虚拟屏」：只把 VDD 作为扩展屏挂到现有实体屏右侧，实体屏的路径、
+    // 分辨率、位置原样保留，主屏仍是实体屏。不会关闭任何实体屏输出。
+    public static bool EnableVirtualExtended(int w, int h, int hz)
+    {
+        uint topo;
+        MODE_INFO[] modes;
+        PATH_INFO[] paths = Query(out modes, out topo);
+        uint allTopo;
+        MODE_INFO[] allModes;
+        PATH_INFO[] allPaths = QueryAll(out allModes, out allTopo);
+
+        List<PATH_INFO> outPaths = new List<PATH_INFO>();
+        List<MODE_INFO> outModes = new List<MODE_INFO>();
+        PATH_INFO vddPath = new PATH_INFO();
+        bool haveVdd = false;
+        MODE_INFO vddSrc = new MODE_INFO();
+        MODE_INFO vddTgt = new MODE_INFO();
+        bool haveVddModes = false;
+        int right = 0;
+        for (int i = 0; i < paths.Length; i++)
+        {
+            if ((paths[i].flags & 1) == 0) continue;
+            // Drop stale DB-only paths (a VDD entry that no longer exists in
+            // the real topology); otherwise they get mixed into the request
+            // and SetDisplayConfig rejects it with ERROR_INVALID_PARAMETER.
+            if (!ExistsInAll(paths[i], allPaths)) continue;
+            uint si = paths[i].sourceInfo.modeInfoIdx & 0xFFFF;
+            uint ti = paths[i].targetInfo.modeInfoIdx & 0xFFFF;
+            if (IsVirtual(paths[i]))
+            {
+                if (paths[i].targetInfo.targetAvailable == 1)
+                {
+                    vddPath = paths[i];
+                    haveVdd = true;
+                    if (si < modes.Length && ti < modes.Length &&
+                        modes[si].infoType == 1 && modes[ti].infoType == 2)
+                    {
+                        vddSrc = modes[si];
+                        vddTgt = modes[ti];
+                        haveVddModes = true;
+                    }
+                }
+                continue;
+            }
+            if (si == 0xFFFF || ti == 0xFFFF || si >= modes.Length || ti >= modes.Length) continue;
+            if (modes[si].infoType != 1 || modes[ti].infoType != 2) continue;
+
+            PATH_INFO p = paths[i];
+            p.sourceInfo.modeInfoIdx = (uint)outModes.Count;
+            outModes.Add(modes[si]);
+            p.targetInfo.modeInfoIdx = (uint)outModes.Count;
+            outModes.Add(modes[ti]);
+            outPaths.Add(p);
+
+            int r = (int)modes[si].sourceMode.x + (int)modes[si].sourceMode.width;
+            if (r > right) right = r;
+        }
+        if (outPaths.Count == 0) { Log.W("extend vdd: no active physical path"); return false; }
+
+        if (!haveVdd)
+        {
+            for (int i = 0; i < allPaths.Length; i++)
+            {
+                if (!IsVirtual(allPaths[i])) continue;
+                if (allPaths[i].targetInfo.targetAvailable != 1) continue;
+                vddPath = allPaths[i];
+                haveVdd = true;
+                uint asi = allPaths[i].sourceInfo.modeInfoIdx & 0xFFFF;
+                uint ati = allPaths[i].targetInfo.modeInfoIdx & 0xFFFF;
+                if (asi < allModes.Length && ati < allModes.Length &&
+                    allModes[asi].infoType == 1 && allModes[ati].infoType == 2)
+                {
+                    vddSrc = allModes[asi];
+                    vddTgt = allModes[ati];
+                    haveVddModes = true;
+                }
+                break;
+            }
+        }
+        if (!haveVdd) { Log.W("extend vdd: no available VDD target"); return false; }
+
+        MODE_INFO sm;
+        MODE_INFO tm;
+        bool reuse = haveVddModes &&
+            vddTgt.targetMode.activeSize.cx == (uint)w &&
+            vddTgt.targetMode.activeSize.cy == (uint)h;
+        if (reuse)
+        {
+            sm = vddSrc;
+            tm = vddTgt;
+        }
+        else
+        {
+            sm = new MODE_INFO();
+            tm = new MODE_INFO();
+            tm.targetMode.pixelRate = 148500000;
+            tm.targetMode.hSyncFreq.Numerator = 67500;
+            tm.targetMode.hSyncFreq.Denominator = 1;
+            tm.targetMode.vSyncFreq.Numerator = (uint)hz * 1000;
+            tm.targetMode.vSyncFreq.Denominator = 1000;
+            tm.targetMode.activeSize.cx = (uint)w;
+            tm.targetMode.activeSize.cy = (uint)h;
+            tm.targetMode.totalSize.cx = 2200;
+            tm.targetMode.totalSize.cy = 1125;
+            tm.targetMode.videoStandard = 0;
+            tm.targetMode.scanLineOrdering = 1;
+        }
+        // The remembered VDD source mode can be stuck at the old panel size
+        // (e.g. 3120x2080) while the target mode is 1920x1080. A source/target
+        // size mismatch makes SetDisplayConfig fail with 87, so always pin
+        // the source surface to the requested mode and the chosen VDD path.
+        sm.infoType = 1;
+        sm.id = vddPath.sourceInfo.id;
+        sm.adapterId = vddPath.sourceInfo.adapterId;
+        sm.sourceMode.width = (uint)w;
+        sm.sourceMode.height = (uint)h;
+        sm.sourceMode.pixelFormat = 4; // DISPLAYCONFIG_PIXELFORMAT_32BPP
+        sm.sourceMode.x = right;
+        sm.sourceMode.y = 0;
+        tm.infoType = 2;
+        tm.id = vddPath.targetInfo.id;
+        tm.adapterId = vddPath.targetInfo.adapterId;
+
+        PATH_INFO vp = vddPath;
+        vp.sourceInfo.modeInfoIdx = (uint)outModes.Count;
+        outModes.Add(sm);
+        vp.targetInfo.modeInfoIdx = (uint)outModes.Count;
+        outModes.Add(tm);
+        vp.targetInfo.targetAvailable = 1;
+        vp.flags = 1;
+        outPaths.Add(vp);
+
+        int e = Apply(outPaths.ToArray(), outModes.ToArray(),
+            SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_APPLY);
+        Log.W("extend vdd apply=" + e + " paths=" + outPaths.Count +
+            " vdd=" + w + "x" + h + " at " + right + ",0 reuseModes=" + reuse +
+            " vddLUID=" + vddPath.targetInfo.adapterId.LowPart.ToString("X") +
+            " tgtId=" + vddPath.targetInfo.id + " srcId=" + vddPath.sourceInfo.id +
+            " modes=" + outModes.Count);
+        return e == 0;
+    }
+
     static bool IsVirtualGdi(string deviceId, string deviceString)
     {
         return deviceId.IndexOf("MttVDD", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -1087,11 +1250,15 @@ static class NativeDisplay
         uint topo;
         MODE_INFO[] modes;
         PATH_INFO[] paths = Query(out modes, out topo);
+        uint allTopo;
+        MODE_INFO[] allModes;
+        PATH_INFO[] all = QueryAll(out allModes, out allTopo);
         System.Collections.Generic.List<PATH_INFO> keep =
             new System.Collections.Generic.List<PATH_INFO>();
         bool vddActive = false;
         for (int i = 0; i < paths.Length; i++)
         {
+            if (!ExistsInAll(paths[i], all)) continue;
             if (IsVirtual(paths[i]))
             {
                 if ((paths[i].flags & 1) != 0) vddActive = true;
@@ -1146,6 +1313,16 @@ static class NativeDisplay
                 foreach (Screen s in Screen.AllScreens)
                     if (string.Equals(s.DeviceName, fallback, StringComparison.OrdinalIgnoreCase))
                     { dev = s.DeviceName; break; }
+            }
+            if (dev == null)
+            {
+                // 记住的主屏（比如 HDMI）现在不在：退回到任意一块实体屏，绝不能把虚拟屏当主屏。
+                foreach (Screen s in Screen.AllScreens)
+                {
+                    if (IsScreenVirtual(s)) continue;
+                    dev = s.DeviceName;
+                    break;
+                }
             }
             if (dev == null) { Log.W("restore primary: target not found"); return false; }
             if (Screen.PrimaryScreen != null &&
@@ -1253,6 +1430,113 @@ static class NativeDisplay
         }
         Log.W("restore physical: no physical target found");
         return false;
+    }
+
+    // 从「只有虚拟屏」或任何异常拓扑里把实体屏救回来。按可靠度依次尝试：
+    // 上次保存的用户布局 → 保存的实体屏单路径 → Windows 内置内屏拓扑 →
+    // 按 QueryAll 里当前可用的实体屏目标重建。返回是否至少点亮了一块实体屏。
+    public static bool RestorePhysicalFromAny()
+    {
+        bool p = false, v = false;
+        try { ActiveScreens(out p, out v); } catch { }
+        if (p) return true;
+
+        // 1) 上次进入虚拟屏前保存的用户布局（保留实体屏位置/分辨率/排列）
+        try
+        {
+            if (RestoreLast())
+            {
+                ActiveScreens(out p, out v);
+                if (p) { if (v) DisableVddOnly(); return true; }
+            }
+        }
+        catch { }
+
+        // 2) 保存的实体屏单路径布局
+        try
+        {
+            if (RestoreTopology(Paths.PhysicalTopology) == 0)
+            {
+                ActiveScreens(out p, out v);
+                if (p) { if (v) DisableVddOnly(); return true; }
+            }
+        }
+        catch { }
+
+        // 3) Windows 自己知道的内屏拓扑（等同 Win+P 仅电脑屏幕）
+        int e = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, 0x1 | SDC_APPLY);
+        Log.W("restore topology internal apply=" + e);
+        ActiveScreens(out p, out v);
+        if (p) { if (v) DisableVddOnly(); return true; }
+
+        // 4) 按可用实体屏目标重建（当前插着的 HDMI 也会一起带上）
+        int err = BuildPhysicalFromAll();
+        Log.W("build physical from all apply=" + err);
+        ActiveScreens(out p, out v);
+        if (p && v) DisableVddOnly();
+        return p;
+    }
+
+    static int BuildPhysicalFromAll()
+    {
+        uint topo;
+        MODE_INFO[] modes;
+        PATH_INFO[] all = QueryAll(out modes, out topo);
+        System.Collections.Generic.List<PATH_INFO> outPaths =
+            new System.Collections.Generic.List<PATH_INFO>();
+        System.Collections.Generic.List<MODE_INFO> outModes =
+            new System.Collections.Generic.List<MODE_INFO>();
+        for (int i = 0; i < all.Length; i++)
+        {
+            if (IsVirtual(all[i])) continue;
+            if (all[i].targetInfo.targetAvailable != 1) continue;
+            uint si = all[i].sourceInfo.modeInfoIdx & 0xFFFF;
+            uint ti = all[i].targetInfo.modeInfoIdx & 0xFFFF;
+            if (si == 0xFFFF || ti == 0xFFFF || si >= modes.Length || ti >= modes.Length) continue;
+            if (modes[si].infoType != 1 || modes[ti].infoType != 2) continue;
+            if (modes[si].sourceMode.width == 0 || modes[si].sourceMode.height == 0) continue;
+            if (modes[ti].targetMode.activeSize.cx == 0 || modes[ti].targetMode.activeSize.cy == 0) continue;
+
+            bool dup = false;
+            for (int k = 0; k < outPaths.Count; k++)
+            {
+                if (outPaths[k].targetInfo.adapterId.LowPart == all[i].targetInfo.adapterId.LowPart &&
+                    outPaths[k].targetInfo.adapterId.HighPart == all[i].targetInfo.adapterId.HighPart &&
+                    outPaths[k].targetInfo.id == all[i].targetInfo.id)
+                { dup = true; break; }
+            }
+            if (dup) continue;
+
+            PATH_INFO p = all[i];
+            MODE_INFO sm = modes[si];
+            MODE_INFO tm = modes[ti];
+            // 源和目标分辨率保持一致，否则 SetDisplayConfig 会报参数错误
+            sm.sourceMode.width = tm.targetMode.activeSize.cx;
+            sm.sourceMode.height = tm.targetMode.activeSize.cy;
+            sm.sourceMode.x = 0;
+            sm.sourceMode.y = 0;
+            p.flags = 1;
+            p.sourceInfo.modeInfoIdx = (uint)outModes.Count;
+            outModes.Add(sm);
+            p.targetInfo.modeInfoIdx = (uint)outModes.Count;
+            outModes.Add(tm);
+            outPaths.Add(p);
+        }
+        if (outPaths.Count == 0) return 87;
+
+        // 从左到右重新摆放，避免沿用虚拟屏占过的坐标
+        int x = 0;
+        for (int i = 0; i < outPaths.Count; i++)
+        {
+            int si = (int)(outPaths[i].sourceInfo.modeInfoIdx & 0xFFFF);
+            MODE_INFO sm = outModes[si];
+            sm.sourceMode.x = x;
+            sm.sourceMode.y = 0;
+            outModes[si] = sm;
+            x += (int)sm.sourceMode.width;
+        }
+        return Apply(outPaths.ToArray(), outModes.ToArray(),
+            SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_APPLY);
     }
 
     public static bool RefreshLayouts()
@@ -1807,6 +2091,8 @@ static class HotkeysConfig
     public static int ToggleVk;
     public static int OffMods;
     public static int OffVk;
+    public static int RescueMods;
+    public static int RescueVk;
 
     static DateTime _lastWrite = DateTime.MinValue;
     static int _lastCheckTick;
@@ -1827,14 +2113,14 @@ static class HotkeysConfig
             string p = FilePath;
             if (!File.Exists(p))
             {
-                if (force) { ToggleMods = 0; ToggleVk = 0; OffMods = 0; OffVk = 0; }
+                if (force) { ToggleMods = 0; ToggleVk = 0; OffMods = 0; OffVk = 0; RescueMods = 0; RescueVk = 0; }
                 return;
             }
             DateTime wt = File.GetLastWriteTimeUtc(p);
             if (!force && wt == _lastWrite) return;
             _lastWrite = wt;
 
-            int tm = 0, tv = 0, om = 0, ov = 0;
+            int tm = 0, tv = 0, om = 0, ov = 0, rm = 0, rv = 0;
             foreach (string line in File.ReadAllLines(p))
             {
                 if (line.StartsWith("toggle="))
@@ -1847,9 +2133,15 @@ static class HotkeysConfig
                     string[] parts = line.Substring(4).Split(',');
                     if (parts.Length == 2) { int.TryParse(parts[0], out om); int.TryParse(parts[1], out ov); }
                 }
+                else if (line.StartsWith("rescue="))
+                {
+                    string[] parts = line.Substring(7).Split(',');
+                    if (parts.Length == 2) { int.TryParse(parts[0], out rm); int.TryParse(parts[1], out rv); }
+                }
             }
             ToggleMods = tm; ToggleVk = tv;
             OffMods = om; OffVk = ov;
+            RescueMods = rm; RescueVk = rv;
         }
         catch { }
     }
@@ -1860,7 +2152,8 @@ static class HotkeysConfig
         {
             File.WriteAllText(FilePath,
                 "toggle=" + ToggleMods + "," + ToggleVk + "\r\n" +
-                "off=" + OffMods + "," + OffVk + "\r\n");
+                "off=" + OffMods + "," + OffVk + "\r\n" +
+                "rescue=" + RescueMods + "," + RescueVk + "\r\n");
             _lastWrite = File.GetLastWriteTimeUtc(FilePath);
         }
         catch { }
@@ -1943,6 +2236,7 @@ sealed class ChordHook : IDisposable
     readonly LowLevelKeyboardProc proc;
     readonly Action onChord;
     readonly Action onOffChord;
+    readonly Action onRescueChord;
     readonly ManualResetEvent ready = new ManualResetEvent(false);
     Thread thread;
     uint threadId;
@@ -1951,15 +2245,18 @@ sealed class ChordHook : IDisposable
     int installError;
     int lastFire;
     int lastFireOff;
+    int lastFireRescue;
     bool armed = true;
     bool armedOff = true;
+    bool armedRescue = true;
     bool wasInstalled;
     volatile bool running;
 
-    public ChordHook(Action onChord, Action onOffChord)
+    public ChordHook(Action onChord, Action onOffChord, Action onRescueChord)
     {
         this.onChord = onChord;
         this.onOffChord = onOffChord;
+        this.onRescueChord = onRescueChord;
         proc = HookProc;
         running = true;
         thread = new Thread(Loop);
@@ -2136,6 +2433,41 @@ sealed class ChordHook : IDisposable
                             return (IntPtr)1;
                         }
                     }
+
+                    bool firedRescue = false;
+                    if (HotkeysConfig.RescueVk > 0)
+                    {
+                        if (isDown && (int)kb.vkCode == HotkeysConfig.RescueVk && curMods == HotkeysConfig.RescueMods)
+                            firedRescue = true;
+                    }
+                    else
+                    {
+                        bool k1 = (GetAsyncKeyState(0xDB) & 0x8000) != 0 || ScanIs(lParam, 0x1A);
+                        bool k2 = (GetAsyncKeyState(0xDD) & 0x8000) != 0 || ScanIs(lParam, 0x1B);
+                        bool k5 = (GetAsyncKeyState(0x52) & 0x8000) != 0 || ScanIs(lParam, 0x13);
+                        if (!(k1 && k2 && k5)) armedRescue = true;
+                        if (isDown && armedRescue && shift && k1 && k2 && k5)
+                        {
+                            armedRescue = false;
+                            firedRescue = true;
+                        }
+                    }
+
+                    if (firedRescue)
+                    {
+                        int now = Environment.TickCount;
+                        if (now - lastFireRescue > 1200)
+                        {
+                            lastFireRescue = now;
+                            ThreadPool.QueueUserWorkItem(delegate
+                            {
+                                Log.W("rescue chord fired");
+                                try { onRescueChord(); }
+                                catch { }
+                            });
+                            return (IntPtr)1;
+                        }
+                    }
                 }
             }
         }
@@ -2203,10 +2535,10 @@ sealed class TrayApp : ApplicationContext
         if (!RefreshLayoutsQuiet())
             Log.W("layout refresh deferred (display may not be ready yet)");
 
-        // After a reboot the VDD driver can come back as an "extended" monitor.
-        // Disable only the VDD path once; the two real screens keep their exact
-        // resolution, position and arrangement.
-        try { NativeDisplay.DisableVddOnly(); } catch { }
+        // 启动自检：虚拟屏只允许由 Shift 快捷键唤醒。任何情况下发现 VDD 处于
+        // 活动状态（例如上次退出虚拟屏时恢复失败留下的独占虚拟屏）都要清掉：
+        // 先确保实体屏亮起来，再把 VDD 从拓扑里摘掉。
+        try { EnforceVddOff("startup"); } catch { }
 
         tray = new NotifyIcon();
         tray.Icon = LoadAppIcon();
@@ -2249,7 +2581,7 @@ sealed class TrayApp : ApplicationContext
 
         try
         {
-            hook = new ChordHook(delegate { Post(Toggle); }, delegate { Post(ForceOff); });
+            hook = new ChordHook(delegate { Post(Toggle); }, delegate { Post(ForceOff); }, delegate { Post(delegate { RunRescue("hotkey", true); }); });
         }
         catch (Exception ex)
         {
@@ -2334,12 +2666,30 @@ sealed class TrayApp : ApplicationContext
         string s = ReadState();
         if (s == "virtual")
         {
-            try { if (!NativeDisplay.RestoreLast()) NativeDisplay.ApplyExclusive(false); } catch { }
+            try { NativeDisplay.RestorePhysicalFromAny(); } catch { }
             try { NativeDisplay.RestorePrimary(Paths.PrimaryFile); } catch { }
             WriteState("normal");
             ScheduleRescue("startup");
         }
         virtualMode = false;
+    }
+
+    // 非虚拟屏模式下，VDD 绝不应该处于活动状态。发现它亮着就把实体屏救回来
+    // 并摘掉 VDD；只有虚拟屏模式下（由 Shift 快捷键或面板按钮唤醒）才允许它活着。
+    void EnforceVddOff(string tag)
+    {
+        bool p = false, v = false;
+        try { NativeDisplay.ActiveScreens(out p, out v); } catch { return; }
+        if (!v) return;
+        if (!p)
+        {
+            Log.W("guard(" + tag + "): VDD is the only active screen, restoring physical");
+            try { NativeDisplay.RestorePhysicalFromAny(); } catch { }
+        }
+        try { NativeDisplay.DisableVddOnly(); } catch { }
+        try { p = false; v = false; NativeDisplay.ActiveScreens(out p, out v); } catch { }
+        if (p && !v) try { NativeDisplay.RestorePrimary(Paths.PrimaryFile); } catch { }
+        Log.W("guard(" + tag + ") done physical=" + p + " vdd=" + v);
     }
 
     void EnterVirtual()
@@ -2360,9 +2710,21 @@ sealed class TrayApp : ApplicationContext
         catch (Exception ex) { Log.W("save layout failed: " + ex.Message); }
         if (saved != 0)
         {
+            // 当前可能残留着只有虚拟屏的异常布局：先把实体屏救回来再重试保存。
+            try
+            {
+                NativeDisplay.RestorePhysicalFromAny();
+                Thread.Sleep(500);
+                saved = NativeDisplay.SaveUserLayout(Paths.LastTopology);
+            }
+            catch { }
+        }
+        if (saved != 0)
+        {
             Balloon("切换失败", "当前显示布局没有保存成功，已取消。");
             return;
         }
+        try { NativeDisplay.SaveSingle(Paths.PhysicalTopology, false); } catch { }
         try { NativeDisplay.SavePrimary(Paths.PrimaryFile); } catch { }
 
         bool switched;
@@ -2389,6 +2751,22 @@ sealed class TrayApp : ApplicationContext
         }
         catch { }
 
+        bool pNow = false, vNow = false;
+        try { NativeDisplay.ActiveScreens(out pNow, out vNow); } catch { }
+        if (!vNow || pNow)
+        {
+            // 没有达到「只有虚拟屏」的目标：宁可退回实体屏，也不留下混合/异常状态。
+            Log.W("enter virtual: unexpected screens physical=" + pNow + " vdd=" + vNow + ", rolling back");
+            try { NativeDisplay.RestorePhysicalFromAny(); } catch { }
+            try { NativeDisplay.DisableVddOnly(); } catch { }
+            try { NativeDisplay.RestorePrimary(Paths.PrimaryFile); } catch { }
+            virtualMode = false;
+            WriteState("normal");
+            UpdateTray();
+            Balloon("切换失败", "没能只保留虚拟屏，已恢复实体屏。");
+            return;
+        }
+
         virtualMode = true;
         WriteState("virtual");
         UpdateTray();
@@ -2398,24 +2776,27 @@ sealed class TrayApp : ApplicationContext
     void ExitVirtual()
     {
         bool ok = false;
-        try { ok = NativeDisplay.RestoreLast(); } catch { }
-        if (!ok)
-        {
-            try { ok = NativeDisplay.ApplyExclusive(false); } catch { }
-        }
+        try { ok = NativeDisplay.RestorePhysicalFromAny(); } catch { }
+        // 再确认一次 VDD 没有残留成扩展屏。
+        try { NativeDisplay.DisableVddOnly(); } catch { }
         // 恢复原来的主屏，别让 Windows 把主屏换掉。
         try { NativeDisplay.RestorePrimary(Paths.PrimaryFile); } catch { }
         virtualMode = false;
         WriteState("normal");
         UpdateTray();
         if (ok) Balloon("虚拟屏已关闭", "两块实体屏已按原布局恢复。");
-        else Balloon("关闭失败", "显示布局恢复失败，可按 Win+P 或重启。");
+        else
+        {
+            Balloon("关闭失败", "显示布局恢复失败，正在后台自动重试恢复实体屏。");
+            Log.W("exit virtual failed: physical restore unsuccessful, guard will retry");
+        }
         if (ok) ScheduleRescue("exit");
     }
 
     void RestoreAll()
     {
-        try { if (!NativeDisplay.RestoreLast()) NativeDisplay.ApplyExclusive(false); } catch { }
+        try { NativeDisplay.RestorePhysicalFromAny(); } catch { }
+        try { NativeDisplay.DisableVddOnly(); } catch { }
         try { NativeDisplay.RestorePrimary(Paths.PrimaryFile); } catch { }
         virtualMode = false;
         WriteState("normal");
@@ -2481,7 +2862,14 @@ sealed class TrayApp : ApplicationContext
             }
 
             bool ok = false;
-            try { ok = NativeDisplay.DisableVddOnly(); } catch { }
+            try
+            {
+                // 若 VDD 独占（实体屏全灭），先把实体屏救回来再摘掉 VDD。
+                if (!p) ok = NativeDisplay.RestorePhysicalFromAny();
+                if (!ok) ok = NativeDisplay.DisableVddOnly();
+                if (!p && !ok) { EnforceVddOff("force-off"); ok = true; }
+            }
+            catch { }
             virtualMode = false;
             WriteState("normal");
             UpdateTray();
@@ -2496,7 +2884,8 @@ sealed class TrayApp : ApplicationContext
         finally { busy = false; }
     }
 
-    // 「打开虚拟屏」：已经在虚拟屏模式就什么都不做，否则进入。
+    // 「打开虚拟屏」：等同 Shift 快捷键唤醒，进入虚拟屏模式。
+    // 不再把 VDD 以「扩展屏」形式挂在实体屏旁边——虚拟屏只允许在唤醒时出现。
     void ForceOn()
     {
         if (busy) return;
@@ -2543,11 +2932,24 @@ sealed class TrayApp : ApplicationContext
 
     void PollTick()
     {
-        // 非虚拟屏模式下不做任何显示操作，绝不打扰两块实体屏。
         if (virtualMode && !Power.OnAC())
         {
             RestoreAll();
             Balloon("已拔电", "自动关闭虚拟屏并恢复实体屏。");
+            return;
+        }
+        // 非虚拟屏模式下，VDD 只要亮着就是异常（恢复失败残留、被别的软件挂起等），
+        // 一律强制关掉并保证实体屏正常。虚拟屏只有 Shift 快捷键（或面板按钮）能唤醒。
+        if (!virtualMode && !busy)
+        {
+            bool p = false, v = false;
+            try { NativeDisplay.ActiveScreens(out p, out v); } catch { }
+            if (v)
+            {
+                Log.W("guard(poll): VDD active outside virtual mode physical=" + p + ", forcing off");
+                EnforceVddOff("poll");
+                UpdateTray();
+            }
         }
     }
 
@@ -2746,10 +3148,10 @@ sealed class ControlForm : Form
     Panel header, headerLine;
     UiCard c1, c2, c3;
     UiPill tag, pill;
-    Label lblTitle, lblSub, lblPowerHdr, lblHotkeyHdr, lblHk1Desc, lblHk2Desc, lblHint;
-    Label lblKey1, lblKey2;
+    Label lblTitle, lblSub, lblPowerHdr, lblHotkeyHdr, lblHk1Desc, lblHk2Desc, lblHk3Desc, lblHint;
+    Label lblKey1, lblKey2, lblKey3;
     Label lblState, lblScreens, lblPower;
-    UiButton bOn, bOff, bRescue, btnAwake, btnTheme, btnLang, btnSetHk1, btnResetHk1, btnSetHk2, btnResetHk2;
+    UiButton bOn, bOff, bRescue, btnAwake, btnTheme, btnLang, btnSetHk1, btnResetHk1, btnSetHk2, btnResetHk2, btnSetHk3, btnResetHk3;
     System.Windows.Forms.Timer refresh;
     bool awakeOn;
     Image sunWhite, sunInk;
@@ -2883,8 +3285,8 @@ sealed class ControlForm : Form
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = true;
         AutoScaleMode = AutoScaleMode.None;
-        ClientSize = new Size(S(510), S(670));
-        MinimumSize = new Size(S(480), S(620));
+        ClientSize = new Size(S(510), S(706));
+        MinimumSize = new Size(S(480), S(656));
         BackColor = PageBg;
         Font = new Font("Microsoft YaHei UI", 9F);
         try { Icon = new Icon(Path.Combine(Paths.Dir, "screenoff.ico")); } catch { }
@@ -3008,7 +3410,7 @@ sealed class ControlForm : Form
         HotkeysConfig.Load(true);
         c3 = new UiCard();
         c3.Radius = S(10);
-        c3.SetBounds(S(20), S(492), S(470), S(160));
+        c3.SetBounds(S(20), S(492), S(470), S(196));
         c3.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         Controls.Add(c3);
         lblHotkeyHdr = MkLabel("", S(18), S(12), S(240), S(22), 8.5F, FontStyle.Bold, Faint);
@@ -3019,10 +3421,10 @@ sealed class ControlForm : Form
         lblHk1Desc = MkLabel("", S(188), S(43), S(130), S(22), 8.75F, FontStyle.Regular, Muted);
         c3.Controls.Add(lblHk1Desc);
         btnSetHk1 = MkMiniButton("", S(326), S(40), S(62), S(26));
-        btnSetHk1.Click += delegate { EditHotkey(true); };
+        btnSetHk1.Click += delegate { EditHotkey(0); };
         c3.Controls.Add(btnSetHk1);
         btnResetHk1 = MkMiniButton("", S(394), S(40), S(58), S(26));
-        btnResetHk1.Click += delegate { ResetHotkey(true); };
+        btnResetHk1.Click += delegate { ResetHotkey(0); };
         c3.Controls.Add(btnResetHk1);
 
         lblKey2 = MkKeycap("", S(18), S(76), S(162), S(26));
@@ -3030,13 +3432,24 @@ sealed class ControlForm : Form
         lblHk2Desc = MkLabel("", S(188), S(79), S(130), S(22), 8.75F, FontStyle.Regular, Muted);
         c3.Controls.Add(lblHk2Desc);
         btnSetHk2 = MkMiniButton("", S(326), S(76), S(62), S(26));
-        btnSetHk2.Click += delegate { EditHotkey(false); };
+        btnSetHk2.Click += delegate { EditHotkey(1); };
         c3.Controls.Add(btnSetHk2);
         btnResetHk2 = MkMiniButton("", S(394), S(76), S(58), S(26));
-        btnResetHk2.Click += delegate { ResetHotkey(false); };
+        btnResetHk2.Click += delegate { ResetHotkey(1); };
         c3.Controls.Add(btnResetHk2);
 
-        lblHint = MkLabel("", S(18), S(116), S(434), S(32), 8.25F, FontStyle.Regular, Faint);
+        lblKey3 = MkKeycap("", S(18), S(112), S(162), S(26));
+        c3.Controls.Add(lblKey3);
+        lblHk3Desc = MkLabel("", S(188), S(115), S(130), S(22), 8.75F, FontStyle.Regular, Muted);
+        c3.Controls.Add(lblHk3Desc);
+        btnSetHk3 = MkMiniButton("", S(326), S(112), S(62), S(26));
+        btnSetHk3.Click += delegate { EditHotkey(2); };
+        c3.Controls.Add(btnSetHk3);
+        btnResetHk3 = MkMiniButton("", S(394), S(112), S(58), S(26));
+        btnResetHk3.Click += delegate { ResetHotkey(2); };
+        c3.Controls.Add(btnResetHk3);
+
+        lblHint = MkLabel("", S(18), S(152), S(434), S(32), 8.25F, FontStyle.Regular, Faint);
         lblHint.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         c3.Controls.Add(lblHint);
 
@@ -3084,16 +3497,20 @@ sealed class ControlForm : Form
         lblHotkeyHdr.Text = T("全局快捷键（点击设置可自定义）", "Global Hotkeys (Customizable)"); lblHotkeyHdr.ForeColor = Faint;
         lblHk1Desc.Text = T("切换虚拟屏", "Toggle Screen"); lblHk1Desc.ForeColor = Muted;
         lblHk2Desc.Text = T("关闭虚拟屏", "Turn Off"); lblHk2Desc.ForeColor = Muted;
+        lblHk3Desc.Text = T("拉回窗口", "Rescue Windows"); lblHk3Desc.ForeColor = Muted;
         lblKey1.Text = HotkeysConfig.Format(HotkeysConfig.ToggleMods, HotkeysConfig.ToggleVk, "Shift + [ + ] + 、");
         lblKey2.Text = HotkeysConfig.Format(HotkeysConfig.OffMods, HotkeysConfig.OffVk, "Shift + [ + ] + Enter");
+        lblKey3.Text = HotkeysConfig.Format(HotkeysConfig.RescueMods, HotkeysConfig.RescueVk, "Shift + [ + ] + R");
         btnSetHk1.Text = T("设置…", "Set…");
         btnResetHk1.Text = T("默认", "Reset");
         btnSetHk2.Text = T("设置…", "Set…");
         btnResetHk2.Text = T("默认", "Reset");
+        btnSetHk3.Text = T("设置…", "Set…");
+        btnResetHk3.Text = T("默认", "Reset");
         lblHint.Text = T("保持亮屏由托盘程序维持；关闭本窗口不会取消。", "Keep Awake is maintained by the tray daemon; closing this window will not cancel it.");
         lblHint.ForeColor = Faint;
 
-        foreach (Label k in new[] { lblKey1, lblKey2 })
+        foreach (Label k in new[] { lblKey1, lblKey2, lblKey3 })
         {
             k.ForeColor = isDark ? Color.White : Accent;
             k.BackColor = AccentSoft;
@@ -3104,7 +3521,7 @@ sealed class ControlForm : Form
         bRescue.Text = T("拉回窗口", "Rescue Windows");
         btnAwake.Text = awakeOn ? T("取消保持亮屏", "Disable Awake") : T("保持亮屏", "Keep Awake");
 
-        foreach (UiButton b in new[] { bOn, bOff, bRescue, btnAwake, btnTheme, btnLang, btnSetHk1, btnResetHk1, btnSetHk2, btnResetHk2 })
+        foreach (UiButton b in new[] { bOn, bOff, bRescue, btnAwake, btnTheme, btnLang, btnSetHk1, btnResetHk1, btnSetHk2, btnResetHk2, btnSetHk3, btnResetHk3 })
         {
             b.Accent = Accent;
             b.AccentDark = AccentDark;
@@ -3134,11 +3551,11 @@ sealed class ControlForm : Form
     [DllImport("user32.dll")]
     static extern short GetAsyncKeyState(int vKey);
 
-    void EditHotkey(bool isToggle)
+    void EditHotkey(int which)
     {
-        int curMods = isToggle ? HotkeysConfig.ToggleMods : HotkeysConfig.OffMods;
-        int curVk = isToggle ? HotkeysConfig.ToggleVk : HotkeysConfig.OffVk;
-        string defTxt = isToggle ? "Shift + [ + ] + 、" : "Shift + [ + ] + Enter";
+        int curMods = which == 0 ? HotkeysConfig.ToggleMods : which == 1 ? HotkeysConfig.OffMods : HotkeysConfig.RescueMods;
+        int curVk = which == 0 ? HotkeysConfig.ToggleVk : which == 1 ? HotkeysConfig.OffVk : HotkeysConfig.RescueVk;
+        string defTxt = which == 0 ? "Shift + [ + ] + 、" : which == 1 ? "Shift + [ + ] + Enter" : "Shift + [ + ] + R";
 
         using (Form dlg = new Form())
         {
@@ -3197,8 +3614,9 @@ sealed class ControlForm : Form
                     warn.ForeColor = Color.FromArgb(239, 68, 68);
                     return;
                 }
-                if (isToggle) { HotkeysConfig.ToggleMods = mods; HotkeysConfig.ToggleVk = vk; }
-                else { HotkeysConfig.OffMods = mods; HotkeysConfig.OffVk = vk; }
+                if (which == 0) { HotkeysConfig.ToggleMods = mods; HotkeysConfig.ToggleVk = vk; }
+                else if (which == 1) { HotkeysConfig.OffMods = mods; HotkeysConfig.OffVk = vk; }
+                else { HotkeysConfig.RescueMods = mods; HotkeysConfig.RescueVk = vk; }
                 HotkeysConfig.Save();
                 dlg.DialogResult = DialogResult.OK;
                 dlg.Close();
@@ -3209,10 +3627,11 @@ sealed class ControlForm : Form
         }
     }
 
-    void ResetHotkey(bool isToggle)
+    void ResetHotkey(int which)
     {
-        if (isToggle) { HotkeysConfig.ToggleMods = 0; HotkeysConfig.ToggleVk = 0; }
-        else { HotkeysConfig.OffMods = 0; HotkeysConfig.OffVk = 0; }
+        if (which == 0) { HotkeysConfig.ToggleMods = 0; HotkeysConfig.ToggleVk = 0; }
+        else if (which == 1) { HotkeysConfig.OffMods = 0; HotkeysConfig.OffVk = 0; }
+        else { HotkeysConfig.RescueMods = 0; HotkeysConfig.RescueVk = 0; }
         HotkeysConfig.Save();
         ApplyThemeAndLang();
     }
@@ -3539,9 +3958,7 @@ static class Program
             {
                 try
                 {
-                    if (!Power.OnAC()) return 3;
-                    if (!NativeDisplay.SwitchToVirtual()) return 4;
-                    File.WriteAllText(Paths.StateFile, "virtual");
+                    if (!NativeDisplay.EnableVirtualExtended(1920, 1080, 60)) return 4;
                     return 0;
                 }
                 catch { return 5; }
@@ -3575,6 +3992,12 @@ static class Program
             int n = WindowRescue.Pass("cli");
             Log.W("cli rescue rescued=" + n);
             return 0;
+        }
+
+        if (mode == "--extend")
+        {
+            bool ok = NativeDisplay.EnableVirtualExtended(1920, 1080, 60);
+            return ok ? 0 : 1;
         }
 
         if (mode == "--validate" && args.Length > 1)
